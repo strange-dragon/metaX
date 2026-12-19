@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"sort"
 	"sync"
 	"time"
@@ -63,13 +64,23 @@ func (e *Engine) SearchMovieProviders(keyword string, names []string, fallback b
 		responses = make([]response, len(providers))
 		settled   = make([]bool, len(providers))
 	)
+	budget := searchBudget()
+	ctx := context.Background()
+	if budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
 	var wg sync.WaitGroup
 	wg.Add(len(providers))
 	for i, provider := range providers {
 		i, provider := i, provider
 		go func() {
 			defer wg.Done()
-			release := aggregateFanoutLimiter.acquire()
+			release, ok := aggregateFanoutLimiter.acquireContext(ctx)
+			if !ok {
+				return
+			}
 			defer release()
 			started := time.Now()
 			results, err := e.searchMovie(keyword, provider, fallback)
@@ -83,7 +94,6 @@ func (e *Engine) SearchMovieProviders(keyword string, names []string, fallback b
 			mu.Unlock()
 		}()
 	}
-	budget := searchBudget()
 	allDone := make(chan struct{})
 	go func() {
 		wg.Wait()
@@ -92,7 +102,7 @@ func (e *Engine) SearchMovieProviders(keyword string, names []string, fallback b
 	if budget > 0 {
 		select {
 		case <-allDone:
-		case <-time.After(budget):
+		case <-ctx.Done():
 		}
 	} else {
 		<-allDone
@@ -110,7 +120,7 @@ func (e *Engine) SearchMovieProviders(keyword string, names []string, fallback b
 		response := snapshot[i]
 		switch {
 		case !answered[i]:
-			e.logger.Printf("Search keyword %s: %s: <still running after %s, skipped>",
+			e.logger.Printf("Search keyword %s: %s: <unfinished after %s, skipped>",
 				keyword, provider.Name(), budget)
 		case response.err != nil:
 			e.logger.Printf("Search keyword %s: %s(%s): <%v>", keyword, provider.Name(), response.elapsed, response.err)

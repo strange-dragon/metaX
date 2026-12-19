@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,7 @@ func (c *ttlCache[T]) get(key string) (T, bool) {
 	}
 	if !time.Now().Before(entry.expiresAt) {
 		delete(c.entries, key)
+		c.order = slices.DeleteFunc(c.order, func(queued string) bool { return queued == key })
 		return zero, false
 	}
 	return entry.value, true

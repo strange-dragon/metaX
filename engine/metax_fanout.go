@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"os"
 	"strconv"
 	"strings"
@@ -71,6 +72,27 @@ func (l fanoutLimiter) acquire() func() {
 	}
 	l <- struct{}{}
 	return func() { <-l }
+}
+
+// acquireContext discards queued work after its caller stops waiting.
+func (l fanoutLimiter) acquireContext(ctx context.Context) (func(), bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	if l == nil {
+		return func() {}, true
+	}
+	select {
+	case <-ctx.Done():
+		return nil, false
+	case l <- struct{}{}:
+	}
+	release := func() { <-l }
+	if ctx.Err() != nil {
+		release()
+		return nil, false
+	}
+	return release, true
 }
 
 // setAggregateFanoutLimit is a test hook. The production limiter is fixed at
